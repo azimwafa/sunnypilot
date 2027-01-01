@@ -110,3 +110,38 @@ class TestBlendful(OpenpilotTestCase):
     assert self.bf.trust == 0.0
     assert abs(out[0]) < abs(start)
     assert abs(out[-1]) < 1e-6
+
+
+  def test_high_speed_curve_lane_jitter_is_attenuated(self):
+    # At 67 mph, a small frame-to-frame lane-line shift should not reach the
+    # controller as an unfiltered curvature correction. Exercise both turns.
+    for turn in (-1, 1):
+      v, k, center = 30.0, turn * 0.001, turn * 0.35
+      bf = Blendful()
+      steady = drive(bf, 10.0, v=v, k=k, center=center)[-1]
+      assert steady * turn > 0.02
+      raw, correction = [], []
+      for i in range(100):
+        jitter = 0.01 if i % 2 == 0 else -0.01
+        correction.append(bf.update(frame(k=k, center=center + jitter), v, True, k) * v ** 2)
+        raw.append(bf.trust * bf.dk * v ** 2)
+      raw_rms = np.sqrt(np.mean(np.diff(raw[-80:]) ** 2))
+      correction_rms = np.sqrt(np.mean(np.diff(correction[-80:]) ** 2))
+      assert raw_rms > 1e-3
+      assert correction_rms < 0.5 * raw_rms
+      # Smoothing must retain the steady correction, not disable Blendful.
+      assert abs(np.mean(correction[-80:]) - steady) < 0.01
+
+  def test_high_speed_curve_recovers_from_lane_estimate_transient(self):
+    # A synthetic two-frame lane-estimate disturbance (not an EPS or
+    # suspension simulation) must not reverse the steady centering nudge.
+    for turn in (-1, 1):
+      v, k, center = 30.0, turn * 0.001, turn * 0.35
+      bf = Blendful()
+      steady = drive(bf, 10.0, v=v, k=k, center=center)[-1]
+      disturbed = [center - turn * 0.20, center + turn * 0.20]
+      correction = np.array([bf.update(frame(k=k, center=c), v, True, k) * v ** 2
+                             for c in disturbed + [center] * 40])
+      assert np.all(np.isfinite(correction))
+      assert np.all(correction * turn > 0.0)
+      assert abs(correction[-1] - steady) < 0.01
